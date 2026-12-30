@@ -1,0 +1,21 @@
+# Only public source and the intended standalone download are tracked.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/CONTRIBUTING.md
+!/docs/
+/docs/*
+!/docs/design.md
+!/docs/preview.png
+!/Network.cs
+!/CodexStatus.cs
+!/Monitor.cs
+!/Repair.cs
+!/Doctor.cs
+!/build.ps1
+!/test.ps1
+!/download/
+/download/*
+!/download/CodexLinkMeter.exe
