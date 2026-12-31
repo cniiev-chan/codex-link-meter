@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly:AssemblyDescription("通过本机代理或当前网络测试到 chatgpt.com 的 TLS 握手")]
 // 独立启动时启用新版 .NET 网络默认值，支持由系统选择 TLS 协议。
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly:AssemblyVersion("2.2.1.0")]
+[assembly:AssemblyVersion("2.2.3.0")]
 [assembly:AssemblyCopyright("Copyright © 2026 cniiev-chan. PolyForm Noncommercial 1.0.0 · https://polyformproject.org/licenses/noncommercial/1.0.0")]
 
 namespace LinkMeter {
@@ -33,9 +33,12 @@ namespace LinkMeter {
     static Color Hex(int n){return Color.FromArgb(255,(n>>16)&255,(n>>8)&255,n&255);}
     readonly List<Reading> rows=new List<Reading>();
     readonly ToolTip tips=new ToolTip { InitialDelay=400, AutoPopDelay=13000, ReshowDelay=200 };
-    Button pause,copy,again,software,system,clear,repair,undo;
+    Button pause,copy,again,software,system,clear,repair,undo,folder;
+    string configState="", lastChange="未执行修复或还原";
+    DateTime nextConfig=DateTime.MinValue;
     bool busy;
-    string actionText="只改 Codex 的 .env 和 config.toml。请先保存任务，修复后重开 Codex。";
+    bool? repairLocked;
+    string actionText="";
     Color actionColor=muted;
     string pathText="正在检查 Codex 的连接…", message="",lastExit="",flash="";
     DateTime flashUntil=DateTime.MinValue;
@@ -48,7 +51,7 @@ namespace LinkMeter {
     DateTime nextRead=DateTime.MinValue;
     readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer{Interval=700};
     public Meter() {
-      Text="Codex 网络助手  2.2.1  ·  线路诊断与修复";
+      Text="Codex 网络助手  2.2.3  ·  线路诊断与修复";
       AutoScaleMode=AutoScaleMode.None;
       BackColor=bg;
       ForeColor=fg;
@@ -60,7 +63,7 @@ namespace LinkMeter {
       StartPosition=FormStartPosition.CenterScreen;
       try { Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); }catch{}
       Add("许可",388,19,57,false,"查看许可条款和项目地址",()=>MessageBox.Show(this,
-        "Codex 网络助手 2.2.1  ·  © 2026 cniiev-chan\n\n"+
+        "Codex 网络助手 2.2.3  ·  © 2026 cniiev-chan\n\n"+
         "源码及程序采用 PolyForm Noncommercial 1.0.0。\n限非商业用途，商用请另行取得授权。分发时请随附许可条款或以下网址。\n\n"+
         "https://polyformproject.org/licenses/noncommercial/1.0.0\n\n"+
         "https://github.com/cniiev-chan/codex-link-meter","关于与许可",MessageBoxButtons.OK,MessageBoxIcon.Information));
@@ -69,11 +72,14 @@ namespace LinkMeter {
       again=Add("跟随 Codex",425,83,97,false,"默认自动跟随。每轮核对 Codex 的连接和本机代理。不会改动 VPN。",()=>Start(null,true));
       software=Add("按软件选 ▾",530,83,103,false,"临时对比某个代理软件或端口，点「跟随 Codex」恢复自动识别。",ShowChoices);
       system=Add("系统网络对照",641,83,104,false,"临时跳过显式代理，只测试系统网络，可能仍由 VPN 接管。",()=>Start(new List<Route>{Route.SystemPath()},true));
+      folder=Add("打开目录",425,156,97,false,"查看本工具实际使用的配置文件夹",OpenHome);
       repair=Add("一键修复",530,156,103,true,"验证本机代理并检查 Codex，备份后更新 .env 与 config.toml。不会重启程序。",()=>ChangeSettings(false));
       undo=Add("一键还原",641,156,104,false,"只还原本工具修改过的配置，保留其他程序的设置。",()=>ChangeSettings(true));
-      RefreshUndo();
+      repair.Paint+=PaintInactive;
+      undo.Paint+=PaintInactive;
+      RefreshConfig();
       clear=Add("清空测速",666,467,90,false,"只清空小请求统计，Codex 事件按实际时间滚动",()=>{Reset();Invalidate();});
-      tick.Tick+=(s,e)=>{ if(flash.Length>0 && DateTime.Now>=flashUntil){flash="";Invalidate();} ReadStatus(); };
+      tick.Tick+=(s,e)=>{ if(flash.Length>0 && DateTime.Now>=flashUntil){flash="";Invalidate(); } if(!busy && DateTime.UtcNow>=nextConfig)RefreshConfig(); ReadStatus(); };
       tick.Start();
       Shown+=(s,e)=>Start(null,true);
       FormClosing+=(s,e)=>{ if(busy && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Note("配置检查中，请等结果出现再关闭。");return;} if(job!=null)job.Cancel(); tick.Stop(); };
@@ -95,7 +101,7 @@ namespace LinkMeter {
       using(var stdout=new System.IO.StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false))){
         stdout.AutoFlush=true;
         testMode=true;
-        stdout.WriteLine("LinkMeter 2.2.1  "+AppDomain.CurrentDomain.SetupInformation.TargetFrameworkName);
+        stdout.WriteLine("LinkMeter 2.2.3  "+AppDomain.CurrentDomain.SetupInformation.TargetFrameworkName);
         Start(null,true);
         while(total<10 && timeout.Elapsed.TotalSeconds<50){
           Application.DoEvents();
@@ -160,20 +166,63 @@ namespace LinkMeter {
         f.ShowDialog(this);
       }
     }
-    void RefreshUndo(){
-      bool exists=Files.CanRestore();
-      undo.Enabled=true;undo.ForeColor=exists?fg:muted;
-      tips.SetToolTip(undo,exists?"撤销本工具的修改，回到首次修复前。":"暂无还原记录，修复前会自动备份。");
+    void RefreshConfig(){
+      nextConfig=DateTime.UtcNow.AddSeconds(4);
+      if(!busy)RefreshActions();
+      string current=Files.Status();
+      if(configState!=current){
+        configState=current;
+        Invalidate();
+      }
+    }
+    void OpenHome(){
+      if(busy)return;
+      try{
+        RefreshConfig();
+        string dir=Files.Home();
+        string exe=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe");
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe,"\""+dir+"\""){UseShellExecute=false});
+      }catch(RepairIssue err){actionText=err.Message;actionColor=amber;Invalidate();}
+       catch{actionText="无法打开配置目录，请检查当前 Windows 账户与目录权限。";actionColor=amber;Invalidate();}
+    }
+    string Diagnostic(){
+      RefreshConfig();
+      return "Codex 网络助手 2.2.3 · "+configState+" · "+(busy?"处理中":repairLocked==true?"修复已锁定":"修复未锁定")+"\r\n本次运行 · "+lastChange;
+    }
+    // WinForms 自带的禁用文字在深色背景上对比度过低。
+    void PaintInactive(object sender,PaintEventArgs e){
+      var b=(Button)sender;
+      if(b.Enabled)return;
+      e.Graphics.Clear(Hex(0x344051));
+      TextRenderer.DrawText(e.Graphics,b.Text,b.Font,b.ClientRectangle,Hex(0xC4CBD5),
+        TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+    }
+    // 还原记录既是恢复依据，也是跨窗口、跨启动的修复锁。
+    void RefreshActions(bool keepResult=false){
+      bool locked=Files.CanRestore();
+      if(!keepResult && repairLocked==locked)return;
+      repairLocked=locked;
+      repair.Enabled=!locked;
+      repair.Text=locked?"修复已锁定":"一键修复";
+      undo.Enabled=locked;
+      undo.Text=locked?"一键还原":"暂无还原";
+      tips.SetToolTip(undo,locked?"撤销本工具的配置修改，成功还原后可重新修复。":"修复前会自动备份。");
+      if(!keepResult){
+        actionColor=muted;
+        actionText=locked?"网络波动请看测速。需要重新配置时，先点「一键还原」。":"只需配置一次。网络波动请看测速，修复前请保存任务。";
+      }
+      Invalidate();
     }
     async void ChangeSettings(bool restore){
       if(busy)return;
-      if(restore && !Files.CanRestore()){actionColor=muted;actionText="本机还没有修复记录，无需还原。";Invalidate();return;}
+      RefreshActions();
+      if(repairLocked!=restore)return;
       busy=true;
       bool resume=!paused;
       if(resume)Toggle();
       var selected=choice;
-      foreach(var b in new[]{repair,undo,pause,again,software,system})b.Enabled=false;
-      repair.Text=restore?"一键修复":"检查中…";undo.Text=restore?"还原中…":"一键还原";
+      foreach(var b in new[]{repair,undo,pause,again,software,system,folder})b.Enabled=false;
+      if(restore)undo.Text="还原中…";else repair.Text="检查中…";
       actionColor=blue;actionText=restore?"正在核对本机还原记录…":"正在验证代理…";Invalidate();
       var progress=new Progress<string>(v=>{if(busy && !IsDisposed){actionText=v;Invalidate();}});
       try{
@@ -186,9 +235,9 @@ namespace LinkMeter {
       finally{
         busy=false;
         if(!IsDisposed){
-          foreach(var b in new[]{repair,pause,again,software,system})b.Enabled=true;
-          repair.Text="一键修复";undo.Text="一键还原";RefreshUndo();
-          tips.SetToolTip(repair,actionText+"\n只检查并更新 Codex 自己的 .env 和 config.toml，保存后请重新打开 Codex。");
+          foreach(var b in new[]{pause,again,software,system,folder})b.Enabled=true;
+          lastChange=(restore?"还原 · ":"修复 · ")+actionText;
+          RefreshActions(true);RefreshConfig();
           if(resume)Start(selected,false);
           Invalidate();
         }
@@ -292,7 +341,7 @@ namespace LinkMeter {
       return status.Report()+"\r\n\r\n"+lines;
     }
     void CopyStats(){
-      try { Clipboard.SetText(rows.Count==0?status.Report():Report());Note("结果已复制，不含代理地址、出口 IP 或账号信息。"); }
+      try { Clipboard.SetText(Diagnostic()+"\r\n"+(rows.Count==0?status.Report():Report()));Note("结果已复制，不含代理地址、出口 IP 或账号信息。"); }
       catch { Note("剪贴板正忙，请再试一次。"); }
     }
 
@@ -345,7 +394,7 @@ namespace LinkMeter {
       Box(g,Hex(0x153A3D),20,16,42,39,10);
       using(var p=new Pen(mint,2.4f)){p.LineJoin=LineJoin.Round;g.DrawLines(p,new[]{new Point(26,37),new Point(33,37),new Point(37,27),new Point(43,45),new Point(48,33),new Point(51,37),new Point(56,37)});}
       Txt(g,"Codex 网络助手",74,14,205,38,23,fg,true);
-      Txt(g,"Windows  /  2.2.1",262,17,121,35,13,muted);
+      Txt(g,"Windows  /  2.2.3",262,17,121,35,13,muted);
       Color state=paused?muted:status.Severity==3?red:active?blue:amber;
       Dot(g,465,35,state);
       Txt(g,busy?"处理中":paused?"已暂停":active?"测速中":"寻找中",479,16,75,38,14,state,true);
@@ -356,8 +405,8 @@ namespace LinkMeter {
       Txt(g,pathText,34,93,378,27,14,fg,true);
       Box(g,Hex(0x162B32),20,141,736,60);
       Txt(g,"Codex 配置",34,145,116,25,15,fg,true);
-      Txt(g,undo.ForeColor==fg?"有还原记录":"",157,145,170,25,12,mint);
-      Txt(g,actionText,34,168,487,26,13,actionColor);
+      Txt(g,configState,126,145,290,25,12,muted);
+      Txt(g,actionText,34,168,383,26,12,actionColor);
       var shifted=g.Save();
       g.TranslateTransform(0,72);
       Box(g,panel,20,141,736,82);

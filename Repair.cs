@@ -143,7 +143,7 @@ namespace LinkMeter {
         if(was==null)File.Move(tmp,path);else File.Replace(tmp,path,null);
       }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
-    static string Home(){
+    internal static string Home(){
       string path=Environment.GetEnvironmentVariable("CODEX_HOME");
       if(String.IsNullOrWhiteSpace(path))path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
       if(!Regex.IsMatch(path,@"^[a-zA-Z]:[\\/]+") || !Directory.Exists(path))throw new RepairIssue("未找到本机配置目录，请先启动 Codex。");
@@ -153,12 +153,44 @@ namespace LinkMeter {
       for(var d=new DirectoryInfo(path);d!=null;d=d.Parent)Guard(d.FullName);
       return path;
     }
+    internal static string Origin(){
+      return String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CODEX_HOME"))?"默认目录":"CODEX_HOME";
+    }
+    static string FileStatus(string path){
+      try{
+        var attr=File.GetAttributes(path);
+        if((attr&FileAttributes.Directory)!=0)return "是目录";
+        if((attr&FileAttributes.ReparsePoint)!=0)return "是链接";
+        if((attr&FileAttributes.Hidden)!=0)return "已隐藏";
+        return new FileInfo(path).Length>0?"存在":"空文件";
+      }catch(FileNotFoundException){return "缺失";}
+       catch(DirectoryNotFoundException){return "缺失";}
+       catch{return "不可读";}
+    }
+    internal static string Status(){
+      try{
+        string dir=Home();
+        return Origin()+"   ·   .env "+FileStatus(Path.Combine(dir,".env"))+"   ·   config.toml "+FileStatus(Path.Combine(dir,"config.toml"));
+      }catch{return Origin()+"   ·   配置目录不存在或不可用";}
+    }
+    internal void ConfirmSaved(byte[][] plan){
+      if(!String.Equals(Home(),home,StringComparison.OrdinalIgnoreCase))
+        throw new RepairIssue("配置目录已变化，请点「打开目录」核对后重试。");
+      for(int i=0;i<paths.Length;i++){
+        var saved=Read(paths[i]);
+        if(!Same(saved,plan[i])){
+          string name=Path.GetFileName(paths[i]);
+          throw new RepairIssue("复检后 "+name+(saved==null?" 缺失":" 已变化")+"，请打开目录核对。");
+        }
+      }
+    }
     static string Store(string home){
       string id;
       using(var hash=SHA256.Create())id=BitConverter.ToString(hash.ComputeHash(utf.GetBytes(home.ToUpperInvariant()))).Replace("-","");
       return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexLinkMeter",id+".bin");
     }
     internal static bool CanRestore(){try{return File.Exists(Store(Home()));}catch{return false;}}
+    internal const string LockedMessage="已有还原记录，重新配置前请先点「一键还原」。";
     internal Files(){
       home=Home();backup=Store(home);
       paths=new[]{Path.Combine(home,"config.toml"),Path.Combine(home,".env")};
@@ -230,11 +262,17 @@ namespace LinkMeter {
       Commit(original,null,true);
     }
     internal bool Commit(byte[][] next,Func<bool> verify,bool restore=false){
+      if(!restore && File.Exists(backup))throw new RepairIssue(LockedMessage);
+      if(Home()!=home || paths.Where((p,i)=>!Same(Read(p),current[i])).Any())throw new RepairIssue("检查期间配置已更新，请重试。");
       if(!Changes(next,0) && !Changes(next,1)){
         if(restore)File.Delete(backup);
+        else{
+          // 已匹配的配置也只确认一次。还原时仅解除锁定，不重写现有文件。
+          if(verify!=null && !verify())throw new RepairIssue("配置已匹配，复检未通过，未锁定。");
+          Record(next);
+        }
         return false;
       }
-      if(Home()!=home || paths.Where((p,i)=>!Same(Read(p),current[i])).Any())throw new RepairIssue("检查期间配置已更新，请重试。");
       Record(next);
       int written=0;
       try{
@@ -300,6 +338,7 @@ namespace LinkMeter {
         try{if(!mutex.WaitOne(0))throw new RepairIssue("另一个窗口正在处理配置，请稍候。");}
         catch(AbandonedMutexException){}
         try{
+          if(!restore && Files.CanRestore())throw new RepairIssue(Files.LockedMessage);
           var files=new Files();
           if(restore){files.Restore();return "已还原到首次修复前的配置，重开 Codex 生效。";}
           progress("正在验证本机端口和代理协议…");
@@ -309,8 +348,13 @@ namespace LinkMeter {
           progress(name+"  ·  正在检查 Codex 的 HTTP 和 WebSocket…");
           var doctor=new Doctor();
           bool healthy=doctor.Check(false),hadSocket=doctor.SocketOk;
-          if(!files.Changes(next,0) && !files.Changes(next,1))
-            return name+"  ·  配置无需改动  ·  "+doctor.Last;
+          if(!files.Changes(next,0) && !files.Changes(next,1)){
+            if(!healthy)throw new RepairIssue("配置已匹配，未锁定 · "+doctor.Last);
+            if(route!=null && !StillHere(route))throw new RepairIssue("本机代理已切换，请重新修复。");
+            files.ConfirmSaved(next);
+            files.Commit(next,null);
+            return (route==null?"系统网络 · 不写 .env":"两份配置均已匹配")+" · "+doctor.Last;
+          }
           if(files.Changes(next,0)){
             progress("正在临时测试系统代理支持，尚未写入…");
             bool tested=doctor.Check(true);
@@ -322,8 +366,10 @@ namespace LinkMeter {
           files.Commit(next,()=>{
             try{return doctor.Check(false) && (!hadSocket || doctor.SocketOk) && (route==null || StillHere(route));}catch{return false;}
           });
-          if(!doctor.SocketOk)return name+" 已保存，"+doctor.Last+"。请重开 Codex 验证。";
-          return name+(route==null?"  ·  仅更新系统代理支持":"  ·  已修复")+"，复检通过。重开 Codex 生效。";
+          files.ConfirmSaved(next);
+          string saved=route==null?"仅更新 config.toml，未写 .env":"已确认 .env 和 config.toml";
+          if(!doctor.SocketOk)return saved+" · "+doctor.Last;
+          return saved+" · 复检通过，重开 Codex 生效。";
         }finally{mutex.ReleaseMutex();}
       }
     }

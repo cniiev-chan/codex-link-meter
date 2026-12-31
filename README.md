@@ -8,7 +8,7 @@
 
 **[下载 Windows 单文件 EXE](https://github.com/cniiev-chan/codex-link-meter/raw/refs/heads/main/download/CodexLinkMeter.exe)**　·　[实现原理](docs/design.md)　·　[参与改进](CONTRIBUTING.md)　·　[非商业许可](LICENSE)
 
-Windows 10 / 11 · .NET Framework 4.8 · v2.2.1 · 无需安装 · 无需给工具另配 API Key
+Windows 10 / 11 · .NET Framework 4.8 · v2.2.3 · 无需安装 · 无需给工具另配 API Key
 
 > 个人项目，与 OpenAI 无隶属关系。**限非商业用途，商业使用须另行获得授权。** [查看完整许可条款](https://polyformproject.org/licenses/noncommercial/1.0.0)
 
@@ -20,7 +20,7 @@ Windows 10 / 11 · .NET Framework 4.8 · v2.2.1 · 无需安装 · 无需给工�
 
 1. 打开平时的代理软件和 Codex，双击 **CodexLinkMeter.exe**。默认开启「跟随 Codex」，启动测速不会改配置。
 2. 在 Codex 发一句短消息，观察顶部的线路依据和「Codex 近 10 分钟」。看不到匹配证据时会显示「未确认」。
-3. 怀疑代理端口已经失效时，先保存进行中的任务，点 **一键修复**。工具会验证端口、调用 Codex 内置诊断、备份配置并复检。多个代理程序都能用时，可以点「按软件选」指定一个。
+3. 首次配置本机代理时，先保存进行中的任务，点 **一键修复**。工具会验证端口、调用 Codex 内置诊断、备份配置并复检。多个代理程序都能用时，可以点「按软件选」指定一个。
 4. 如果提示已保存，完整退出并重新打开 Codex，先发一条短消息，再观察几分钟的任务。若效果变差，点 **一键还原**，重新打开 Codex。
 
 <details>
@@ -32,7 +32,7 @@ Windows 10 / 11 · .NET Framework 4.8 · v2.2.1 · 无需安装 · 无需给工�
 Get-FileHash -Algorithm SHA256 -LiteralPath .\CodexLinkMeter.exe
 ```
 
-版本 2.2.1 的 SHA-256 为 `1ACBF552121135CBAF981CD9BA804FEA120C142DD2B3CEFE82AE8BC8881E5252`。
+版本 2.2.3 的 SHA-256 为 `A4C1C93E738F47A0CA53727C8F7031D3E25BFC3D956ED2AB690AD193223041EA`。
 
 仅测速可以独立运行。要使用一键修复，需要本机已存在 Codex 配置目录，以及工具能识别的 OpenAI 签名后端、系统代理功能和 `doctor` 命令。没有可读日志时，界面仍能展示小请求数据。
 
@@ -48,6 +48,15 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\CodexLinkMeter.exe
 | HTTP 200，但对话反复重试 | 测试请求通过，真实会话仍可能中断 | 看重试后有无输出，以及内置诊断给出的 WebSocket 结果 |
 | 诊断通过，长任务仍卡住 | 短时连通性不足以判定长任务健康 | 保留脱敏结果并查看 [OpenAI 服务状态](https://status.openai.com/) |
 
+## 为什么修复按钮变灰了？
+
+**一键修复只需配置一次。** 如果只是网慢、对话转圈，先看测速和最近的重试记录。切换节点且本机代理端口没变时，无需重新配置。
+
+- 修复成功或现有配置已匹配并通过检查后，按钮变灰并显示「修复已锁定」。重开助手仍然生效。旧版留下的还原记录也能识别。
+- 如果换了代理软件或端口，确实需要重新写配置，先点 **一键还原**。成功后才能再次修复。
+- 验证失败且未写入，或写入已完整撤回，可以重试。还原有冲突时会保留记录，避免覆盖后续修改。
+- 可点 **打开目录** 查看当前使用的配置目录。直连电脑没有可用的本机代理端口时，只处理 `config.toml`，无需创建 `.env`。
+
 ## 点修复会改什么
 
 | 文件 | 修复范围 |
@@ -57,7 +66,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\CodexLinkMeter.exe
 
 默认目录为 `%USERPROFILE%\.codex`，支持本地自定义 `CODEX_HOME`。仅有系统网络、没有可验证代理端口时，不凭空写入端口。遇到远程代理、认证配置、复杂语法或无法安全合并的文件改动，工具会停止并提示。
 
-工具不会改 Windows 系统代理、VPN 节点、分流规则、DNS、防火墙、证书或模型设置，也不会自动结束 Codex。重复修复保留首次修改前的还原记录。工具会保护后续编辑，冲突时需要人工核对。
+工具不会改 Windows 系统代理、VPN 节点、分流规则、DNS、防火墙、证书或模型设置，也不会自动结束 Codex。工具会保护后续编辑，冲突时需要人工核对。
 
 ## 原理与隐私
 
